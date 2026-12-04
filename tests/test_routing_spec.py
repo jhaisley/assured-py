@@ -22,6 +22,7 @@ import json
 import re
 from functools import cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -181,7 +182,8 @@ def _path_literals() -> set[str]:
 
 def test_spec_snapshot_is_the_new_platform() -> None:
     spec = json.loads(SPEC.read_text(encoding="utf-8"))
-    assert spec["servers"][0]["url"].startswith("https://app.withassured.com")
+    server = urlsplit(spec["servers"][0]["url"])
+    assert (server.scheme, server.hostname) == ("https", "app.withassured.com")
     assert len(spec_endpoints()) > 50
 
 
