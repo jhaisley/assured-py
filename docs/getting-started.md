@@ -45,6 +45,8 @@ ASSURED_PASS=your-password
 | `ASSURED_API_KEY` | Yes | API key sent via the `x-api-key` header |
 | `ASSURED_USER` | For JWT endpoints | Email for programmatic login |
 | `ASSURED_PASS` | For JWT endpoints | Password for programmatic login |
+| `ASSURED_LEGACY_BASE_URL` | No | Assured Core host for areas not yet on the new platform. See [Host Routing](guides/host-routing.md) |
+| `ASSURED_LEGACY_AREAS` | No | Extra comma-separated areas to hold on the legacy host, e.g. `medicaid` (the defaults always stay there) |
 
 !!! note "When are credentials needed?"
     The API Key handles the vast majority of requests. However, certain undocumented endpoints — file uploading, SSN encryption, and document association — require user credentials (`ASSURED_USER` / `ASSURED_PASS`) to acquire an internal JWT session token. The client handles this transparently.

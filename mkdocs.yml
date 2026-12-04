@@ -75,6 +75,7 @@ nav:
       - Smart Helpers: guides/smart-helpers.md
       - Authentication: guides/authentication.md
       - File Uploads: guides/file-uploads.md
+      - Host Routing: guides/host-routing.md
       - Pagination & DataFrames: guides/pagination.md
       - Payer Enrollment: guides/payer-enrollment.md
   - API Reference:

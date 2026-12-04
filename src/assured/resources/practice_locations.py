@@ -58,7 +58,7 @@ class PracticeLocationsResource:
         return PracticeLocation.model_validate(data)
 
     async def create(self, data: PracticeLocationCreate) -> dict[str, Any]:
-        return await self._client._post(_LIST_PATH, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_LIST_PATH, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Practice location <-> provider associations ----
 
@@ -158,7 +158,7 @@ class PracticeLocationsResource:
         Returns:
             The raw API response (``providers`` and ``practice_location``).
         """
-        return await self._client._post(_PROVIDER_CREATE_PATH, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_PROVIDER_CREATE_PATH, json=data.model_dump(mode="json", exclude_none=True))
 
     async def create_provider_locations_bulk(self, data: ProviderPracticeLocationsBulkCreate) -> dict[str, Any]:
         """Bulk-link a provider to multiple practice locations.
@@ -169,7 +169,7 @@ class PracticeLocationsResource:
         Returns:
             The raw API response (``message``, ``created_count``, ``skipped_count``).
         """
-        return await self._client._post(_PROVIDER_BULK_PATH, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_PROVIDER_BULK_PATH, json=data.model_dump(mode="json", exclude_none=True))
 
     async def mark_primary(self, association_id: str, is_primary_location: bool = True) -> PracticeLocationProvider:
         """Mark a practice location as the provider's primary location.

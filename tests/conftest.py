@@ -11,7 +11,7 @@ from assured.settings import Settings
 
 @pytest.fixture()
 def settings() -> Settings:
-    return Settings(base_url="https://test-api.example.com", api_key="test-key-123")
+    return Settings(base_url="https://test-api.example.com", api_key="test-key-123", legacy_base_url=None)
 
 
 @pytest.fixture()

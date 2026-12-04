@@ -51,7 +51,7 @@ class CredentialingResource:
 
     async def create_request(self, data: CredentialingRequestCreate) -> dict[str, Any]:
         """Create a new credentialing request."""
-        return await self._client._post(_CREATE_PATH, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_CREATE_PATH, json=data.model_dump(mode="json", exclude_none=True))
 
     async def get_request(self, request_id: str) -> CredentialingRequestDetail:
         """Get the detail/status of a credentialing request."""
@@ -185,7 +185,7 @@ class CredentialingResource:
         Returns:
             The raw API response describing the closure.
         """
-        payload = [item.model_dump(mode="json", exclude_none=False) for item in items]
+        payload = [item.model_dump(mode="json", exclude_none=True) for item in items]
         return await self._client._patch(_CLOSE_REQUEST_PATH, json=payload)
 
     async def download_packets(self, credentialing_request_ids: list[str]) -> dict[str, Any]:
@@ -218,5 +218,5 @@ class CredentialingResource:
             The raw API response describing the sent letter.
         """
         return await self._client._post(
-            _SEND_APPROVAL_LETTER_PATH, json=data.model_dump(mode="json", exclude_none=False)
+            _SEND_APPROVAL_LETTER_PATH, json=data.model_dump(mode="json", exclude_none=True)
         )

@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 
 import httpx
+import pandas as pd
 import pytest
 
+from assured.exceptions import AssuredNotFoundError
 from assured.models.providers import (
     CaqhImportRequestCreate,
     CaqhImportRequestListParams,
@@ -17,6 +19,7 @@ from assured.models.providers import (
     ProviderListParams,
 )
 from tests.conftest import paginated_response
+from tests.helpers import assert_followed_next, two_pages
 
 _PROVIDERS_URL = "https://test-api.example.com/api/v1/users/providers-list/"
 _INVITE_URL = "https://test-api.example.com/api/v1/users/invite-providers/"
@@ -343,15 +346,17 @@ async def test_list_caqh_import_requests(client, mock_api):
             200,
             json=paginated_response(
                 [
-                    {"id": 1, "caqh_username": "u1", "full_name": "Jane Doe", "signature": "Jane Doe"},
+                    {"id": "c-1", "caqh_username": "u1", "full_name": "Jane Doe", "signature": "Jane Doe"},
+                    {"id": 7, "full_name": "Test Legacy"},
                 ]
             ),
         )
     )
 
     requests = await client.providers.list_caqh_import_requests(CaqhImportRequestListParams(provider="p-1"))
-    assert len(requests) == 1
-    assert requests[0].id == 1
+    assert len(requests) == 2
+    assert requests[0].id == "c-1"
+    assert requests[1].id == "7"  # legacy integer ids are coerced to str
     assert requests[0].full_name == "Jane Doe"
 
 
@@ -396,3 +401,180 @@ async def test_add_to_practice_location(client, mock_api):
         PracticeLocationProvidersCreate(providers=["p-1", "p-2"], practice_location="loc-1")
     )
     assert result["message"] == "Practice Location Provider associations created successfully"
+
+
+def _prov(prov_id: str, npi: str | None = None) -> dict:
+    return {
+        "id": prov_id,
+        "email": f"{prov_id}@example.test",
+        "first_name": "Test",
+        "last_name": f"Provider {prov_id}",
+        "npi": npi,
+        "provider_profile_id": f"prof-{prov_id}",
+    }
+
+
+# ---- list / list_all ----
+
+
+@pytest.mark.asyncio
+async def test_list_providers_all_follows_pagination(client, mock_api):
+    route = mock_api.get(_PROVIDERS_URL).mock(
+        side_effect=two_pages(_PROVIDERS_URL, [_prov("p1"), _prov("p2")], [_prov("p3")])
+    )
+
+    providers = await client.providers.list_all(ProviderListParams(is_active=True))
+
+    assert [p.id for p in providers] == ["p1", "p2", "p3"]
+    assert providers[0].provider_profile_id == "prof-p1"
+    assert_followed_next(route, 2)
+    assert all(c.request.url.params["is_active"] == "true" for c in route.calls)
+
+
+@pytest.mark.asyncio
+async def test_list_providers_df_follows_pagination(client, mock_api):
+    route = mock_api.get(_PROVIDERS_URL).mock(
+        side_effect=two_pages(_PROVIDERS_URL, [_prov("p1"), _prov("p2")], [_prov("p3")])
+    )
+
+    df = await client.providers.list_df(email="x@example.test")
+
+    assert isinstance(df, pd.DataFrame)
+    assert list(df["id"]) == ["p1", "p2", "p3"]
+    assert route.call_count == 2
+    assert route.calls[0].request.url.params["email"] == "x@example.test"
+
+
+# ---- get_by_npi (cached full-list lookup) ----
+
+
+@pytest.mark.asyncio
+async def test_get_by_npi_found_and_cached(client, mock_api):
+    route = mock_api.get(_PROVIDERS_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json=paginated_response([_prov("p1", "1234567893"), _prov("p2", "1999999984"), _prov("p3")]),
+        )
+    )
+
+    first = await client.providers.get_by_npi("1234567893")
+    second = await client.providers.get_by_npi("1999999984")
+
+    assert first.id == "p1"
+    assert second.id == "p2"
+    # The second lookup is served from the 5-minute cache.
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_get_by_npi_not_found_raises(client, mock_api):
+    mock_api.get(_PROVIDERS_URL).mock(
+        return_value=httpx.Response(200, json=paginated_response([_prov("p1", "1234567893"), _prov("p3")]))
+    )
+
+    with pytest.raises(AssuredNotFoundError) as excinfo:
+        await client.providers.get_by_npi("1000000000")
+
+    assert excinfo.value.status_code == 404
+    assert "1000000000" in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+async def test_get_by_npi_ignores_providers_without_npi(client, mock_api):
+    mock_api.get(_PROVIDERS_URL).mock(return_value=httpx.Response(200, json=paginated_response([_prov("p3")])))
+
+    with pytest.raises(AssuredNotFoundError):
+        await client.providers.get_by_npi("None")
+
+
+@pytest.mark.asyncio
+async def test_get_by_npi_refreshes_after_cache_expiry(client, mock_api):
+    route = mock_api.get(_PROVIDERS_URL).mock(
+        return_value=httpx.Response(200, json=paginated_response([_prov("p1", "1234567893")]))
+    )
+
+    await client.providers.get_by_npi("1234567893")
+    client.providers._npi_cache_time -= 301  # age the cache past its 300 second TTL
+    await client.providers.get_by_npi("1234567893")
+
+    assert route.call_count == 2
+
+
+# ---- CAQH import requests (all) ----
+
+
+@pytest.mark.asyncio
+async def test_list_all_caqh_import_requests_follows_pagination(client, mock_api):
+    first = [{"id": "c-1", "full_name": "Test One"}, {"id": "c-2", "full_name": "Test Two"}]
+    second = [{"id": "c-3", "full_name": "Test Three"}]
+    route = mock_api.get(_REQUEST_CAQH_IMPORT_URL).mock(side_effect=two_pages(_REQUEST_CAQH_IMPORT_URL, first, second))
+
+    requests = await client.providers.list_all_caqh_import_requests(CaqhImportRequestListParams(provider="p-1"))
+
+    assert [r.id for r in requests] == ["c-1", "c-2", "c-3"]
+    assert requests[2].full_name == "Test Three"
+    assert_followed_next(route, 2)
+    assert all(c.request.url.params["provider"] == "p-1" for c in route.calls)
+
+
+# ---- org joining date: string input ----
+
+
+@pytest.mark.asyncio
+async def test_update_org_joining_date_accepts_string_and_none(client, mock_api):
+    route = mock_api.patch(_ORG_JOINING_DATE_URL).mock(
+        return_value=httpx.Response(200, json={"id": "prof-1", "org_joining_date": "2025-06-01"})
+    )
+
+    await client.providers.update_org_joining_date("prof-1", "2025-06-01")
+    assert json.loads(route.calls.last.request.content) == {"org_joining_date": "2025-06-01"}
+
+    route.mock(return_value=httpx.Response(200, json={"id": "prof-1", "org_joining_date": None}))
+    record = await client.providers.update_org_joining_date("prof-1", None)
+    assert json.loads(route.calls.last.request.content) == {"org_joining_date": None}
+    assert record.org_joining_date is None
+
+
+# ---- not-in-practice-location (all / df) ----
+
+
+@pytest.mark.asyncio
+async def test_list_all_not_in_practice_location_follows_pagination(client, mock_api):
+    route = mock_api.get(_NOT_IN_PRACTICE_LOC_URL).mock(
+        side_effect=two_pages(_NOT_IN_PRACTICE_LOC_URL, [_prov("p1"), _prov("p2")], [_prov("p3")])
+    )
+
+    providers = await client.providers.list_all_not_in_practice_location("loc-1", ProviderListParams(is_active=True))
+
+    assert [p.id for p in providers] == ["p1", "p2", "p3"]
+    assert_followed_next(route, 2)
+    for call in route.calls:
+        assert call.request.url.params["practice_location"] == "loc-1"
+        assert call.request.url.params["is_active"] == "true"
+
+
+@pytest.mark.asyncio
+async def test_list_not_in_practice_location_df(client, mock_api):
+    route = mock_api.get(_NOT_IN_PRACTICE_LOC_URL).mock(
+        side_effect=two_pages(_NOT_IN_PRACTICE_LOC_URL, [_prov("p1"), _prov("p2")], [_prov("p3")])
+    )
+
+    df = await client.providers.list_not_in_practice_location_df("loc-1", first_name="Test")
+
+    assert isinstance(df, pd.DataFrame)
+    assert list(df["id"]) == ["p1", "p2", "p3"]
+    assert route.call_count == 2
+    assert route.calls[0].request.url.params["practice_location"] == "loc-1"
+    assert route.calls[0].request.url.params["first_name"] == "Test"
+
+
+@pytest.mark.asyncio
+async def test_add_to_practice_location_sends_body(client, mock_api):
+    route = mock_api.post(_PRACTICE_LOC_PROVIDERS_URL).mock(return_value=httpx.Response(201, json={"message": "ok"}))
+
+    await client.providers.add_to_practice_location(
+        PracticeLocationProvidersCreate(providers=["p-1", "p-2"], practice_location="loc-1")
+    )
+
+    assert route.calls.last.request.method == "POST"
+    assert json.loads(route.calls.last.request.content) == {"providers": ["p-1", "p-2"], "practice_location": "loc-1"}

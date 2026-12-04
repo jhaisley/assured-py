@@ -97,3 +97,17 @@ except ValueError as e:
 except AssuredAPIError as e:
     print(f"API error {e.status_code}: {e.detail}")
 ```
+
+## Records on the new Assured platform
+
+`files.upload` runs on Assured Core and returns an `s3://` URI, which only
+Core's record creates accept in `document`. When `ASSURED_LEGACY_BASE_URL` is
+set, provider-record creates (licenses, DEA, CDS, Medicaid, Medicare,
+certifications, employment, education, training, insurance) go to the new
+platform, which wants a document UUID instead; the SDK refuses a URI there.
+Create the record without `document`, then attach the file to it:
+
+```python
+record = await client.provider_profile.create_license(LicenseCreate(...))
+await client.provider_profile.attach_document("license", record["id"], pdf_bytes, "license.pdf")
+```

@@ -25,13 +25,15 @@ class GroupEnrollmentRequestCreate(BaseModel):
     tax_entity: str | None = None
     effective_date: str | None = None
     state: str | None = None
-    lobs: str | None = None
+    lobs: list[str] | str | None = None
     enroll_providers: bool | None = None
     group_providers: list[str] | None = None
     primary_practice_location: str | None = None
     other_practice_locations: list[str] | None = None
     notes: str | None = None
     request_type: str | None = None
+    type_2_npi: str | None = None
+    coverage_type: list[str] | str | None = None
 
 
 class ProviderEnrollmentRequestCreate(BaseModel):
@@ -52,11 +54,13 @@ class ProviderEnrollmentRequestCreate(BaseModel):
     tax_entity: str | None = None
     effective_date: str | None = None
     state: str | None = None
-    lobs: str | None = None
+    lobs: list[str] | str | None = None
     primary_practice_location: str | None = None
     other_practice_locations: list[str] | None = None
     notes: str | None = None
     request_type: str | None = None
+    type_2_npi: str | None = None
+    coverage_type: list[str] | str | None = None
 
 
 class ExistingProviderEnrollmentCreate(BaseModel):
@@ -88,6 +92,8 @@ class ExistingProviderEnrollmentCreate(BaseModel):
     contract_files: list[Any] | str | None = None
     fee_structures: list[Any] | str | None = None
     client: str | None = None
+    type_2_npi: str | None = None
+    coverage_type: list[str] | str | None = None
 
 
 class ExistingProviderEnrollment(BaseModel):
@@ -118,6 +124,7 @@ class ExistingProviderEnrollment(BaseModel):
     contract_files: list[Any] | str | None = None
     fee_structures: list[Any] | str | None = None
     client: str | None = None
+    type_2_npi: str | None = None
 
 
 class ExistingGroupEnrollmentCreate(BaseModel):
@@ -137,11 +144,13 @@ class ExistingGroupEnrollmentCreate(BaseModel):
     re_validation_date: str | None = None
     no_proof_of_enrollment: bool | None = None
     proof_of_enrollments: str | None = None
-    lobs: str | None = None
+    lobs: list[str] | str | None = None
     notes: str | None = None
-    welcome_letters: str | None = None
-    contract_files: str | None = None
-    fee_structures: str | None = None
+    welcome_letters: list[Any] | str | None = None
+    contract_files: list[Any] | str | None = None
+    fee_structures: list[Any] | str | None = None
+    type_2_npi: str | None = None
+    coverage_type: list[str] | str | None = None
 
 
 class ExistingGroupEnrollment(BaseModel):
@@ -166,27 +175,31 @@ class ExistingGroupEnrollment(BaseModel):
     re_validation_date: str | None = None
     no_proof_of_enrollment: bool | None = None
     proof_of_enrollments: str | None = None
-    lobs: str | None = None
+    lobs: list[str] | str | None = None
     notes: str | None = None
-    welcome_letters: str | None = None
-    contract_files: str | None = None
-    fee_structures: str | None = None
+    welcome_letters: list[Any] | str | None = None
+    contract_files: list[Any] | str | None = None
+    fee_structures: list[Any] | str | None = None
+    type_2_npi: str | None = None
 
 
 class HealthPlan(BaseModel):
     id: str | None = None
     name: str | None = None
-    payer_name: str | None = None
+    state: list[str] | None = None
+    lob: list[str] | None = None
 
 
 class EnrollmentRequest(BaseModel):
     id: str | None = None
     status: str | None = None
+    request_id: str | None = None
     enrollment_type: str | None = None
-    provider_name: str | None = None
-    health_plan_name: str | None = None
+    provider: str | None = None
+    provider_full_name: str | None = None
+    health_plan_id: str | None = None
+    health_plan_details: dict[str, Any] | None = None
     created_at: datetime | None = None
-    updated_at: datetime | None = None
 
 
 class GroupProviderRef(BaseModel):
@@ -282,7 +295,7 @@ class EnrollmentTimelineEntry(BaseModel):
     fee_structures: list[str] | None = None
     contracting_status: str | None = None
     contracting_old_status: str | None = None
-    contracting_status_files: str | None = None
+    contracting_status_files: list[Any] | str | None = None
     on_hold_next_action_date: str | None = None
 
 
@@ -329,9 +342,9 @@ class BulkOaAssignment(BaseModel):
 
 class ActiveEnrollment(BaseModel):
     id: str | None = None
-    provider_name: str | None = None
+    provider_full_name: str | None = None
     health_plan_name: str | None = None
-    status: str | None = None
+    participation_status: str | None = None
     effective_date: str | None = None
 
 

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 
 class Provider(BaseModel):
@@ -113,11 +114,18 @@ class ProviderCreateResponse(BaseModel):
 class CaqhImportRequest(BaseModel):
     """A CAQH import request record."""
 
-    id: int | None = None
+    id: str | None = None
     caqh_username: str | None = None
     caqh_password: str | None = None
     full_name: str | None = None
     signature: str | None = None
+    import_status: str | None = None
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def _coerce_id(cls, v: Any) -> Any:
+        # v2 returns string ids; Assured Core returns integers.
+        return str(v) if isinstance(v, int) and not isinstance(v, bool) else v
 
 
 class CaqhImportRequestCreate(BaseModel):
