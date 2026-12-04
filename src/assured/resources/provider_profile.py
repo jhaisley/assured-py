@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
@@ -52,6 +53,22 @@ _TRAINING = "/api/v1/users/provider-professional-training/"
 _DOCUMENTS = "/api/v1/users/provider-documents/"
 _INSURANCE = "/api/v1/users/provider-professional-liability-insurances/"
 _PERSONAL_INFO = "/api/v1/users/provider-personal-info/{id}/"
+
+# New-platform routes that attach a file to an existing record (multipart,
+# API key). Assured Core has no equivalent: there, ``document`` on the create
+# payload carries the s3:// URI from ``files.upload``.
+_RECORD_DOCUMENT = {
+    "certification": "/api/v1/users/provider-certifications/{id}/document",
+    "license": "/api/v1/users/provider-professional-ids-license/{id}/document",
+    "dea": "/api/v1/users/provider-professional-ids-dea/{id}/document",
+    "cds": "/api/v1/users/provider-professional-ids-cds/{id}/document",
+    "medicaid": "/api/v1/users/provider-professional-ids-medicaid/{id}/document",
+    "medicare": "/api/v1/users/provider-professional-ids-medicare/{id}/document",
+    "employment": "/api/v1/users/provider-employment-v1/{id}/document",
+    "education": "/api/v1/users/provider-education/{id}/document",
+    "training": "/api/v1/users/provider-professional-training/{id}/document",
+    "insurance": "/api/v1/users/provider-professional-liability-insurances/{id}/document",
+}
 _SSN = "/api/v1/users/retrieve-update-provider-ssn-sym-encrypted/{id}/"
 
 # Sent with a personal-info PATCH that does not set citizenship itself: the
@@ -216,6 +233,56 @@ class ProviderProfileResource:
             resp.raise_for_status()
             return resp.json()
 
+    # ---- Record documents ----
+
+    def _check_document(self, path: str, data: Any) -> None:
+        """Refuse a file URI on a create that goes to the new platform.
+
+        ``files.upload`` runs on Assured Core and returns an ``s3://`` URI that
+        only Core's record creates accept; the new platform types ``document``
+        as the UUID of a document record and answers 400 to anything else.
+        """
+        document = getattr(data, "document", None)
+        settings = self._client.settings
+        if document is None or settings.base_url_for(path) == settings.jwt_base_url:
+            return
+        try:
+            uuid.UUID(str(document))
+        except ValueError:
+            msg = (
+                f"document={document!r} is not a document UUID, and this record is created on the new "
+                "Assured platform. Create the record without document, then call "
+                "provider_profile.attach_document(record_type, record_id, file_content, document_name)."
+            )
+            raise ValueError(msg) from None
+
+    async def attach_document(
+        self, record_type: str, record_id: str, file_content: bytes, document_name: str
+    ) -> dict[str, Any]:
+        """Attach a file to an existing provider record on the new Assured platform.
+
+        Backed by ``POST /api/v1/users/<record>/{id}/document`` (multipart,
+        API key). Use it instead of ``files.upload`` plus ``document=...`` for
+        records created on the new platform. Assured Core has no such route.
+
+        Args:
+            record_type: One of ``certification``, ``license``, ``dea``, ``cds``,
+                ``medicaid``, ``medicare``, ``employment``, ``education``,
+                ``training`` or ``insurance``.
+            record_id: The id the record's create call returned.
+            file_content: The file's bytes (the new platform caps uploads at 4.5 MB).
+            document_name: The file name shown in Assured.
+        """
+        try:
+            template = _RECORD_DOCUMENT[record_type]
+        except KeyError:
+            msg = f"Unknown record_type {record_type!r}; expected one of {sorted(_RECORD_DOCUMENT)}"
+            raise ValueError(msg) from None
+        path = template.format(id=record_id)
+        return await self._client._post(
+            path, data={"document_name": document_name}, files={"document_file": (document_name, file_content)}
+        )
+
     # ---- Certifications ----
 
     async def list_certifications(
@@ -237,6 +304,8 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_certification(self, data: CertificationCreate) -> dict[str, Any]:
+        self._check_document(_CERTS, data)
+
         return await self._client._post(_CERTS, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Licenses ----
@@ -260,6 +329,8 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_license(self, data: LicenseCreate) -> dict[str, Any]:
+        self._check_document(_LICENSE, data)
+
         return await self._client._post(_LICENSE, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- DEA ----
@@ -283,6 +354,8 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_dea(self, data: DEARecordCreate) -> dict[str, Any]:
+        self._check_document(_DEA, data)
+
         return await self._client._post(_DEA, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- CDS ----
@@ -306,6 +379,8 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_cds(self, data: CDSRecordCreate) -> dict[str, Any]:
+        self._check_document(_CDS, data)
+
         return await self._client._post(_CDS, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Medicaid ----
@@ -329,6 +404,8 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_medicaid(self, data: MedicaidRecordCreate) -> dict[str, Any]:
+        self._check_document(_MEDICAID, data)
+
         return await self._client._post(_MEDICAID, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Medicare ----
@@ -352,6 +429,8 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_medicare(self, data: MedicareRecordCreate) -> dict[str, Any]:
+        self._check_document(_MEDICARE, data)
+
         return await self._client._post(_MEDICARE, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Employment ----
@@ -382,6 +461,8 @@ class ProviderProfileResource:
 
     async def create_employment(self, data: EmploymentCreate) -> dict[str, Any]:
         """Create an employment record via ``POST /api/v1/users/provider-employment-v1/`` (now documented)."""
+        self._check_document(_EMPLOYMENT, data)
+
         return await self._client._post(_EMPLOYMENT, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Gap History ----
@@ -428,6 +509,8 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_education(self, data: EducationCreate) -> dict[str, Any]:
+        self._check_document(_EDUCATION, data)
+
         return await self._client._post(_EDUCATION, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Professional Training ----
@@ -451,6 +534,8 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_training(self, data: ProfessionalTrainingCreate) -> dict[str, Any]:
+        self._check_document(_TRAINING, data)
+
         return await self._client._post(_TRAINING, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Documents ----
@@ -562,4 +647,6 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_insurance(self, data: ProfessionalLiabilityInsuranceCreate) -> dict[str, Any]:
+        self._check_document(_INSURANCE, data)
+
         return await self._client._post(_INSURANCE, json=data.model_dump(mode="json", exclude_none=True))

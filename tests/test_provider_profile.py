@@ -877,3 +877,74 @@ async def test_upload_and_associate_document_missing_file_url_raises(client, moc
     assert excinfo.value.status_code == 500
     assert "file_url" in str(excinfo.value)
     assert not doc_route.called
+
+
+# ---- Record documents on the new platform ----
+
+_NEW = "https://new.example.com"
+_CORE = "https://core.example.com"
+
+
+@pytest.fixture()
+async def split_client():
+    from assured.client import AssuredClient
+    from assured.settings import Settings
+
+    async with AssuredClient(settings=Settings(base_url=_NEW, legacy_base_url=_CORE, api_key="k")) as c:
+        yield c
+
+
+@pytest.mark.asyncio
+async def test_file_uri_on_a_new_platform_create_is_refused(split_client, mock_api):
+    from assured.models.provider_profile import LicenseCreate
+
+    route = mock_api.post(f"{_NEW}/api/v1/users/provider-professional-ids-license/")
+    data = LicenseCreate.model_construct(provider="prof-1", document="s3://bucket/key.pdf")
+    with pytest.raises(ValueError, match="attach_document"):
+        await split_client.provider_profile.create_license(data)
+    assert route.call_count == 0
+
+
+@pytest.mark.asyncio
+async def test_document_uuid_on_a_new_platform_create_is_sent(split_client, mock_api):
+    from assured.models.provider_profile import LicenseCreate
+
+    route = mock_api.post(f"{_NEW}/api/v1/users/provider-professional-ids-license/").mock(
+        return_value=httpx.Response(201, json={"id": "lic-1"})
+    )
+    doc_id = "7f6eb9ea-2704-43ef-a120-0dbe01deed80"
+    await split_client.provider_profile.create_license(
+        LicenseCreate.model_construct(provider="prof-1", document=doc_id)
+    )
+    assert json.loads(route.calls.last.request.read())["document"] == doc_id
+
+
+@pytest.mark.asyncio
+async def test_file_uri_is_still_sent_on_a_single_host(client, mock_api):
+    from assured.models.provider_profile import LicenseCreate
+
+    route = mock_api.post("https://test-api.example.com/api/v1/users/provider-professional-ids-license/").mock(
+        return_value=httpx.Response(201, json={"id": "lic-1"})
+    )
+    await client.provider_profile.create_license(LicenseCreate.model_construct(provider="prof-1", document="s3://b/k"))
+    assert json.loads(route.calls.last.request.read())["document"] == "s3://b/k"
+
+
+@pytest.mark.asyncio
+async def test_attach_document_posts_multipart_to_the_record(split_client, mock_api):
+    route = mock_api.post(f"{_NEW}/api/v1/users/provider-professional-ids-license/lic-1/document").mock(
+        return_value=httpx.Response(201, json={"id": "doc-1"})
+    )
+    assert await split_client.provider_profile.attach_document("license", "lic-1", b"%PDF", "license.pdf") == {
+        "id": "doc-1"
+    }
+    body = route.calls.last.request.read()
+    assert b'name="document_name"' in body
+    assert b'name="document_file"; filename="license.pdf"' in body
+    assert "authorization" not in route.calls.last.request.headers
+
+
+@pytest.mark.asyncio
+async def test_attach_document_rejects_an_unknown_record_type(client):
+    with pytest.raises(ValueError, match="record_type"):
+        await client.provider_profile.attach_document("gap_history", "x", b"", "x.pdf")

@@ -70,7 +70,7 @@ def spec_endpoints() -> frozenset[Endpoint]:
 class _Resolver:
     """Turns a call's path argument back into its ``/api/v1/...`` template."""
 
-    def __init__(self, consts: dict[str, str], func: ast.AST) -> None:
+    def __init__(self, consts: dict[str, str | list[str]], func: ast.AST) -> None:
         self.consts = consts
         self.assigns = sorted(
             (node.lineno, node.targets[0].id, node.value)
@@ -78,7 +78,8 @@ class _Resolver:
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
         )
 
-    def resolve(self, node: ast.AST, line: int) -> str | None:
+    def resolve(self, node: ast.AST, line: int) -> str | list[str] | None:
+        """A path template, or every value of a module-level dict of them."""
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return node.value
         if isinstance(node, ast.Name):
@@ -86,6 +87,8 @@ class _Resolver:
                 return self.consts[node.id]
             earlier = [value for lineno, name, value in self.assigns if name == node.id and lineno < line]
             return self.resolve(earlier[-1], line) if earlier else None
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            return self.consts.get(node.value.id)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
             return self.resolve(node.func.value, line)
         if isinstance(node, ast.JoinedStr):
@@ -120,6 +123,22 @@ def sdk_endpoints() -> dict[Endpoint, frozenset[str]]:
             and isinstance(node.value.value, str)
             and node.value.value.startswith("/api/v1/")
         }
+        # Module-level dicts of path templates, e.g. a record-type -> route map.
+        consts.update(
+            {
+                node.targets[0].id: [v.value for v in node.value.values]
+                for node in tree.body
+                if isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, ast.Dict)
+                and node.value.values
+                and all(
+                    isinstance(v, ast.Constant) and isinstance(v.value, str) and v.value.startswith("/api/v1/")
+                    for v in node.value.values
+                )
+            }
+        )
         for func in ast.walk(tree):
             if not isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
@@ -131,12 +150,13 @@ def sdk_endpoints() -> dict[Endpoint, frozenset[str]]:
                 if _is_client_helper(call):
                     template = resolver.resolve(call.args[0], call.lineno) if call.args else None
                     assert template, f"{where}: cannot resolve the path of a client call on line {call.lineno}"
-                    found.setdefault((_CLIENT_HELPERS[call.func.attr], _norm(template)), set()).add(where)
+                    for one in [template] if isinstance(template, str) else template:
+                        found.setdefault((_CLIENT_HELPERS[call.func.attr], _norm(one)), set()).add(where)
             # Requests made with a bare httpx client against settings.url_for(path).
             url_for = [c for c in calls if isinstance(c.func, ast.Attribute) and c.func.attr == "url_for"]
             for uf in url_for:
                 template = resolver.resolve(uf.args[0], uf.lineno)
-                assert template, f"{where}: cannot resolve the url_for path on line {uf.lineno}"
+                assert isinstance(template, str), f"{where}: cannot resolve the url_for path on line {uf.lineno}"
                 for call in calls:
                     f = call.func
                     if (
