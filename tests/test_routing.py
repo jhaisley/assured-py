@@ -225,3 +225,10 @@ async def test_pagination_stays_on_the_legacy_host() -> None:
             rows = await client._get_all_pages(path)
     assert [r["id"] for r in rows] == ["a", "b"]
     assert route.call_count == 2
+
+
+def test_password_keyword_is_honored(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ASSURED_PASS", raising=False)
+    assert Settings(base_url=NEW, password="not-a-real-password", _env_file=None).password == "not-a-real-password"
+    monkeypatch.setenv("ASSURED_PASS", "from-env")
+    assert Settings(base_url=NEW, _env_file=None).password == "from-env"

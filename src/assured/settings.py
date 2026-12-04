@@ -75,6 +75,8 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8-sig",
         extra="ignore",
         validate_assignment=True,
+        # Settings(password=...) must work too; the field reads ASSURED_PASS.
+        populate_by_name=True,
     )
 
     def __init__(self, **values: Any) -> None:
