@@ -10,30 +10,36 @@ from pydantic import BaseModel
 class PracticeLocation(BaseModel):
     id: str | None = None
     name: str | None = None
-    address_line_1: str | None = None
-    address_line_2: str | None = None
-    city: str | None = None
-    state: str | None = None
-    zip_code: str | None = None
-    phone: str | None = None
-    fax: str | None = None
-    npi: str | None = None
-    tax_id: str | None = None
-    archived_at: datetime | None = None
+    client: str | None = None
+    tax_entity: str | None = None
+    tax_entity_name: str | None = None
+    mailing_street_address_1: str | None = None
+    mailing_street_address_2: str | None = None
+    mailing_city: str | None = None
     mailing_state: str | None = None
+    mailing_zip_code: str | None = None
+    phone_number: str | None = None
+    fax_number: str | None = None
+    archived_at: datetime | None = None
 
 
 class PracticeLocationCreate(BaseModel):
+    """Payload for creating a practice location.
+
+    Both specs require ``name``. The v2 spec also requires ``client`` and Assured Core requires
+    ``tax_entity``; both stay optional here so either platform can be targeted.
+    """
+
     name: str
-    address_line_1: str | None = None
-    address_line_2: str | None = None
-    city: str | None = None
-    state: str | None = None
-    zip_code: str | None = None
-    phone: str | None = None
-    fax: str | None = None
-    npi: str | None = None
-    tax_id: str | None = None
+    client: str | None = None
+    tax_entity: str | None = None
+    mailing_street_address_1: str | None = None
+    mailing_street_address_2: str | None = None
+    mailing_city: str | None = None
+    mailing_state: str | None = None
+    mailing_zip_code: str | None = None
+    phone_number: str | None = None
+    fax_number: str | None = None
 
 
 class PracticeLocationListParams(BaseModel):

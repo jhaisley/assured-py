@@ -13,6 +13,7 @@ from assured.models.credentialing import (
     CredentialingRequestCreate,
 )
 from tests.conftest import paginated_response
+from tests.helpers import assert_followed_next, two_pages
 
 _LIST_URL = "https://test-api.example.com/api/v1/credentialing/request-list/"
 _CREATE_URL = "https://test-api.example.com/api/v1/credentialing/create-credentialing-request/"
@@ -380,3 +381,28 @@ async def test_send_approval_letter(client, mock_api):
     )
     assert result["id"] == "letter-1"
     assert result["status"] == "PENDING"
+
+
+@pytest.mark.asyncio
+async def test_list_requests_all_follows_pagination(client, mock_api):
+    first = [{"id": "req-1"}, {"id": "req-2"}]
+    second = [{"id": "req-3"}]
+    route = mock_api.get(_LIST_URL).mock(side_effect=two_pages(_LIST_URL, first, second))
+
+    requests = await client.credentialing.list_requests_all(search="Test")
+
+    assert [r.id for r in requests] == ["req-1", "req-2", "req-3"]
+    assert_followed_next(route, 2)
+    assert all(c.request.url.params["search"] == "Test" for c in route.calls)
+
+
+@pytest.mark.asyncio
+async def test_list_packets_all_follows_pagination(client, mock_api):
+    first = [{"id": "pkt-1"}, {"id": "pkt-2"}]
+    second = [{"id": "pkt-3"}]
+    route = mock_api.get(_PACKETS_URL).mock(side_effect=two_pages(_PACKETS_URL, first, second))
+
+    packets = await client.credentialing.list_packets_all()
+
+    assert [p.id for p in packets] == ["pkt-1", "pkt-2", "pkt-3"]
+    assert_followed_next(route, 2)

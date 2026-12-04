@@ -54,25 +54,9 @@ _INSURANCE = "/api/v1/users/provider-professional-liability-insurances/"
 _PERSONAL_INFO = "/api/v1/users/provider-personal-info/{id}/"
 _SSN = "/api/v1/users/retrieve-update-provider-ssn-sym-encrypted/{id}/"
 
-# Response-only personal-info fields that the documented PATCH schema does not
-# accept; they are stripped from the fetch-merge-patch payload.
-_PERSONAL_INFO_READ_ONLY = frozenset(
-    {
-        "id",
-        "last_caqh_attestation_date",
-        "other_emails",
-        "other_names",
-        "personal_completion_info",
-        "management_type",
-        "updated_at",
-        # ssn is response-only here too: production returns a masked/ciphertext
-        # value on GET, which must never be echoed back. SSN updates go through
-        # the dedicated encrypted endpoint (update_ssn). An explicitly set ssn
-        # on the update payload is still honored, as user fields are overlaid
-        # after this strip.
-        "ssn",
-    }
-)
+# Sent with a personal-info PATCH that does not set citizenship itself: the
+# endpoint rejects any PATCH that leaves citizenship unset.
+_CITIZENSHIP_FIELDS = ("us_citizen", "citizenship_country", "visa_number", "visa_status")
 
 
 def _params(
@@ -117,50 +101,28 @@ class ProviderProfileResource:
     ) -> ProviderPersonalInfo:
         """PATCH provider personal info (partial update).
 
-        Backed by ``PATCH /api/v1/users/provider-personal-info/{id}/``, which
-        is now officially documented (previously reverse-engineered). This
-        method fetches the current record, overlays your changes and re-sends
-        the populated fields, so you only need to set what you want to change.
-
-        Null-valued fields are *not* re-sent. Most fields are non-nullable on
-        the way in, so echoing back a null the GET returned draws HTTP 400
-        ("This field may not be null."). This matters most right after
-        ``providers.create()``, when the profile is almost entirely null.
+        Backed by ``PATCH /api/v1/users/provider-personal-info/{id}/``. Only the
+        fields you set on ``data`` are sent (an explicit ``None`` sends null to
+        clear a field), so a concurrent edit to another field is never reverted
+        and untouched values are never re-validated by the server.
 
         Note:
-            Regardless of what you are setting, this endpoint rejects any
-            PATCH that leaves citizenship unset ("Citizenship country is
-            required", "Visa number is required for non-US citizens"). Send
-            ``us_citizen`` and ``citizenship_country`` on the first write to a
-            new profile.
+            This endpoint rejects any PATCH that leaves citizenship unset
+            ("Citizenship country is required", "Visa number is required for
+            non-US citizens"). When ``data`` sets neither ``us_citizen`` nor
+            ``citizenship_country``, the current citizenship fields are fetched
+            and sent along with your changes. On a new profile, set
+            ``us_citizen`` and ``citizenship_country`` on the first write.
 
-        Response-only fields (``id``, ``updated_at``, ``management_type``,
-        ``personal_completion_info``, ``other_emails``, ``other_names``,
-        ``last_caqh_attestation_date``, ``ssn``) are stripped from the merged
-        payload, as the documented PATCH request schema does not accept them.
-        The fetched ``ssn`` in particular is masked/ciphertext in production
-        and must not be echoed back — use :meth:`update_ssn` to change an SSN.
-        A value you explicitly set on ``data`` is still sent.
+        To change an SSN use :meth:`update_ssn`.
         """
-        # 1. Fetch current state as JSON-safe dict (all fields, dates as ISO strings)
-        current = await self.get_personal_info(provider_id)
-        merged = current.model_dump(mode="json")
+        merged = data.model_dump(mode="json", exclude_unset=True)
+        if not merged.keys() & {"us_citizen", "citizenship_country"}:
+            current = (await self.get_personal_info(provider_id)).model_dump(mode="json")
+            for key in _CITIZENSHIP_FIELDS:
+                if key not in merged and current.get(key) is not None:
+                    merged[key] = current[key]
 
-        # 2. Strip response-only fields the PATCH schema does not accept
-        for key in _PERSONAL_INFO_READ_ONLY:
-            merged.pop(key, None)
-
-        # 3. Drop fetched nulls. Most fields are non-nullable on the way in, so
-        # echoing back a null the GET handed us is rejected with HTTP 400
-        # ("This field may not be null."). An unpopulated profile -- e.g. one
-        # just created via create-providers -- is almost entirely null, so
-        # without this the first PATCH after a create always fails.
-        merged = {k: v for k, v in merged.items() if v is not None}
-
-        # 4. Overlay user-provided fields (explicit None → sends null to clear)
-        merged.update(data.model_dump(mode="json", exclude_unset=True))
-
-        # 5. PATCH
         path = _PERSONAL_INFO.format(id=provider_id)
         resp = await self._client._patch(path, json=merged)
         return ProviderPersonalInfo.model_validate(resp)
@@ -182,7 +144,7 @@ class ProviderProfileResource:
             The raw response dict (``ssn`` is ciphertext, not plaintext).
         """
         path = _SSN.format(id=provider_id)
-        url = self._client.settings.base_url.rstrip("/") + path
+        url = self._client.settings.url_for(path, requires_jwt=True)
 
         import httpx
 
@@ -240,7 +202,7 @@ class ProviderProfileResource:
 
         # Execute PATCH Request with Bearer Auth
         path = _SSN.format(id=provider_id)
-        url = self._client.settings.base_url.rstrip("/") + path
+        url = self._client.settings.url_for(path, requires_jwt=True)
 
         import httpx
 
@@ -275,7 +237,7 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_certification(self, data: CertificationCreate) -> dict[str, Any]:
-        return await self._client._post(_CERTS, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_CERTS, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Licenses ----
 
@@ -298,7 +260,7 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_license(self, data: LicenseCreate) -> dict[str, Any]:
-        return await self._client._post(_LICENSE, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_LICENSE, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- DEA ----
 
@@ -321,7 +283,7 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_dea(self, data: DEARecordCreate) -> dict[str, Any]:
-        return await self._client._post(_DEA, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_DEA, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- CDS ----
 
@@ -344,7 +306,7 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_cds(self, data: CDSRecordCreate) -> dict[str, Any]:
-        return await self._client._post(_CDS, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_CDS, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Medicaid ----
 
@@ -367,7 +329,7 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_medicaid(self, data: MedicaidRecordCreate) -> dict[str, Any]:
-        return await self._client._post(_MEDICAID, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_MEDICAID, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Medicare ----
 
@@ -390,7 +352,7 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_medicare(self, data: MedicareRecordCreate) -> dict[str, Any]:
-        return await self._client._post(_MEDICARE, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_MEDICARE, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Employment ----
 
@@ -420,7 +382,7 @@ class ProviderProfileResource:
 
     async def create_employment(self, data: EmploymentCreate) -> dict[str, Any]:
         """Create an employment record via ``POST /api/v1/users/provider-employment-v1/`` (now documented)."""
-        return await self._client._post(_EMPLOYMENT, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_EMPLOYMENT, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Gap History ----
 
@@ -443,7 +405,7 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_gap_history(self, data: GapHistoryCreate) -> dict[str, Any]:
-        return await self._client._post(_GAP, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_GAP, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Education ----
 
@@ -466,7 +428,7 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_education(self, data: EducationCreate) -> dict[str, Any]:
-        return await self._client._post(_EDUCATION, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_EDUCATION, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Professional Training ----
 
@@ -489,7 +451,7 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_training(self, data: ProfessionalTrainingCreate) -> dict[str, Any]:
-        return await self._client._post(_TRAINING, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_TRAINING, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Documents ----
 
@@ -527,7 +489,7 @@ class ProviderProfileResource:
         ``expiration_date``, ``state``). Production still requires JWT Bearer
         auth for this endpoint, which the SDK handles automatically.
         """
-        payload = data.model_dump(mode="json", exclude_none=False)
+        payload = data.model_dump(mode="json", exclude_none=True)
         payload["id"] = ""
         payload["presigned_document_url"] = ""
         resp = await self._client._post(_DOCUMENTS, json=payload, requires_jwt=True)
@@ -600,4 +562,4 @@ class ProviderProfileResource:
         return self._client.to_dataframe(records)
 
     async def create_insurance(self, data: ProfessionalLiabilityInsuranceCreate) -> dict[str, Any]:
-        return await self._client._post(_INSURANCE, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_INSURANCE, json=data.model_dump(mode="json", exclude_none=True))

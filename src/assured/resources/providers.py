@@ -67,11 +67,15 @@ class ProvidersResource:
     async def get(self, provider_id: str) -> Provider:
         """Fetch a single provider by account ID.
 
-        Uses the list endpoint filtered by ``id_in`` and returns the
-        first (and only) match.
+        Uses the list endpoint filtered by ``id_in`` and returns the match
+        whose ``id`` equals ``provider_id``. An empty id is rejected: the server
+        treats ``id_in=`` as no filter and would return another provider.
         """
-        results = await self.list(ProviderListParams(id_in=provider_id))
-        if not results:
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            msg = f"provider_id must be a non-empty string, got {provider_id!r}"
+            raise ValueError(msg)
+        results = [p for p in await self.list(ProviderListParams(id_in=provider_id)) if p.id == provider_id]
+        if len(results) != 1:
             from assured.exceptions import AssuredNotFoundError
 
             raise AssuredNotFoundError(
@@ -160,9 +164,7 @@ class ProvidersResource:
         Returns:
             The created CAQH import request record as a raw dict.
         """
-        return await self._client._post(
-            _REQUEST_CAQH_IMPORT_PATH, json=data.model_dump(mode="json", exclude_none=False)
-        )
+        return await self._client._post(_REQUEST_CAQH_IMPORT_PATH, json=data.model_dump(mode="json", exclude_none=True))
 
     async def list_caqh_import_requests(
         self, params: CaqhImportRequestListParams | None = None, **kwargs: Any
@@ -287,5 +289,5 @@ class ProvidersResource:
     async def add_to_practice_location(self, data: PracticeLocationProvidersCreate) -> dict[str, Any]:
         """Associate multiple providers with a practice location."""
         return await self._client._post(
-            _PRACTICE_LOC_PROVIDERS_PATH, json=data.model_dump(mode="json", exclude_none=False)
+            _PRACTICE_LOC_PROVIDERS_PATH, json=data.model_dump(mode="json", exclude_none=True)
         )

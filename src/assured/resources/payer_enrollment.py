@@ -52,10 +52,10 @@ class PayerEnrollmentResource:
     # ---- Create ----
 
     async def create_group_enrollment(self, data: GroupEnrollmentRequestCreate) -> dict[str, Any]:
-        return await self._client._post(_GROUP_ENROLL_PATH, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_GROUP_ENROLL_PATH, json=data.model_dump(mode="json", exclude_none=True))
 
     async def create_provider_enrollment(self, data: ProviderEnrollmentRequestCreate) -> dict[str, Any]:
-        return await self._client._post(_PROVIDER_ENROLL_PATH, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_PROVIDER_ENROLL_PATH, json=data.model_dump(mode="json", exclude_none=True))
 
     async def add_existing_provider_enrollment(
         self, data: ExistingProviderEnrollmentCreate
@@ -69,7 +69,7 @@ class PayerEnrollmentResource:
             The created existing provider enrollment.
         """
         resp = await self._client._post(
-            _ADD_EXISTING_PROVIDER_PATH, json=data.model_dump(mode="json", exclude_none=False)
+            _ADD_EXISTING_PROVIDER_PATH, json=data.model_dump(mode="json", exclude_none=True)
         )
         return ExistingProviderEnrollment.model_validate(resp)
 
@@ -82,7 +82,7 @@ class PayerEnrollmentResource:
         Returns:
             The created existing group enrollment.
         """
-        resp = await self._client._post(_ADD_EXISTING_GROUP_PATH, json=data.model_dump(mode="json", exclude_none=False))
+        resp = await self._client._post(_ADD_EXISTING_GROUP_PATH, json=data.model_dump(mode="json", exclude_none=True))
         return ExistingGroupEnrollment.model_validate(resp)
 
     # ---- Health Plans ----
@@ -257,7 +257,7 @@ class PayerEnrollmentResource:
         Returns:
             The raw response dict (``message`` and ``assigned_oas_data``).
         """
-        return await self._client._post(_BULK_OA_ASSIGNMENT_PATH, json=data.model_dump(mode="json", exclude_none=False))
+        return await self._client._post(_BULK_OA_ASSIGNMENT_PATH, json=data.model_dump(mode="json", exclude_none=True))
 
     # ---- Active Enrollments ----
 

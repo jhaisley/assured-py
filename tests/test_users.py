@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
@@ -298,3 +300,16 @@ async def test_login_full(client, mock_api):
     assert resp["data"]["jwt"]["refresh"] == "refresh-token"
     assert resp["msg"] == "Login successful"
     assert resp["extra_data"]["client_exists"] is True
+
+
+@pytest.mark.asyncio
+async def test_password_reset_posts_email(client, mock_api):
+    route = mock_api.post("https://test-api.example.com/api/v1/users/password-reset/").mock(
+        return_value=httpx.Response(200, json={})
+    )
+
+    result = await client.users.password_reset("someone@example.test")
+
+    assert result == {}
+    assert route.calls.last.request.method == "POST"
+    assert json.loads(route.calls.last.request.content) == {"email": "someone@example.test"}

@@ -37,6 +37,11 @@ build-backend = "hatchling.build"
 source = "vcs"
 fallback-version = "0.0.0.dev0"
 
+# The sdist ships only the package and its metadata: tests, vendor specs and
+# notebooks stay out of PyPI.
+[tool.hatch.build.targets.sdist]
+only-include = ["src/assured", "README.md", "pyproject.toml"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/assured"]
 

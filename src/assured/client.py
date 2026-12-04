@@ -35,8 +35,32 @@ if TYPE_CHECKING:
 logger = logging.getLogger("assured")
 
 _RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+# A 5xx on a write may arrive after the server committed it, so only methods
+# that are safe to repeat retry on 5xx. A 429 means the request was refused
+# before it ran, so every method retries on it.
+_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
 _MAX_RETRIES = 3
 _BACKOFF_BASE = 0.5  # seconds
+_MAX_RETRY_AFTER = 60.0  # seconds; a longer Retry-After is surfaced as an error
+
+
+def _should_retry(method: str, status: int) -> bool:
+    if status == 429:
+        return True
+    return status in _RETRY_STATUS_CODES and method.upper() in _IDEMPOTENT_METHODS
+
+
+def _retry_wait(resp: httpx.Response, attempt: int) -> float | None:
+    """Seconds to wait before the next attempt, or None to stop retrying."""
+    retry_after = resp.headers.get("Retry-After")
+    if retry_after is not None:
+        try:
+            seconds = float(retry_after)
+        except ValueError:
+            seconds = None  # an HTTP date: fall back to backoff
+        if seconds is not None:
+            return max(seconds, 0.0) if seconds <= _MAX_RETRY_AFTER else None
+    return _BACKOFF_BASE * (2**attempt)
 
 
 class AssuredClient:
@@ -218,18 +242,23 @@ class AssuredClient:
             headers["Authorization"] = f"Bearer {jwt}"
             kwargs["headers"] = headers
 
+        # Absolute URL, so httpx ignores the client's base_url: each request
+        # goes to whichever host currently serves its area (assured.routing),
+        # and a JWT request goes to the host that minted the JWT.
+        url = self.settings.url_for(path, requires_jwt=requires_jwt)
         last_resp: httpx.Response | None = None
         for attempt in range(_MAX_RETRIES + 1):
-            resp = await self.http.request(method, path, **kwargs)
-            if resp.status_code not in _RETRY_STATUS_CODES or attempt == _MAX_RETRIES:
-                last_resp = resp
+            resp = await self.http.request(method, url, **kwargs)
+            last_resp = resp
+            if attempt == _MAX_RETRIES or not _should_retry(method, resp.status_code):
                 break
-            wait = _BACKOFF_BASE * (2**attempt)
+            wait = _retry_wait(resp, attempt)
+            if wait is None:
+                break
             logger.warning(
                 "Retrying %s %s (status %d, attempt %d, wait %.1fs)", method, path, resp.status_code, attempt + 1, wait
             )
             await asyncio.sleep(wait)
-            last_resp = resp
 
         assert last_resp is not None
         return last_resp

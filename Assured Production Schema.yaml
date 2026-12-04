@@ -25459,9 +25459,9 @@ paths:
                     message: Success
                     data:
                       provider_id: 9adf7d8b-31a5-4db9-8b79-6a75aa1ce90b
-                      provider_name: Sarah Elizabeth Diroff Sir
-                      npi: '1124603493'
-                      caqh_id: '15415813'
+                      provider_name: Jane Example
+                      npi: '1234567893'
+                      caqh_id: '00000000'
                       provider_type: Nurse Practitioner
                       enrollments:
                       - roster_provider_id: 4b4894a2-624a-4699-8f5d-2c779f9a0878

@@ -5,27 +5,34 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+from dataclasses import dataclass
+from typing import Any
 
 import httpx
+import pandas as pd
 import pytest
 import respx
 
 from assured.client import AssuredClient
+from assured.exceptions import AssuredAPIError
 from assured.models.provider_profile import (
     CDSRecordCreate,
     CertificationCreate,
     DEARecordCreate,
     EducationCreate,
     EmploymentCreate,
+    GapHistoryCreate,
     LicenseCreate,
     MedicaidRecordCreate,
     MedicareRecordCreate,
+    ProfessionalLiabilityInsuranceCreate,
     ProfessionalTrainingCreate,
     ProviderDocumentCreate,
     ProviderPersonalInfoUpdate,
 )
 from assured.settings import Settings
 from tests.conftest import paginated_response
+from tests.helpers import assert_followed_next, two_pages
 
 _BASE = "https://test-api.example.com"
 _PERSONAL_INFO_URL = f"{_BASE}/api/v1/users/provider-personal-info/prof-1/"
@@ -40,6 +47,8 @@ _MEDICAID_URL = f"{_BASE}/api/v1/users/provider-professional-ids-medicaid/"
 _MEDICARE_URL = f"{_BASE}/api/v1/users/provider-professional-ids-medicare/"
 _TRAINING_URL = f"{_BASE}/api/v1/users/provider-professional-training/"
 _DOCUMENTS_URL = f"{_BASE}/api/v1/users/provider-documents/"
+_GAP_URL = f"{_BASE}/api/v1/users/provider-gap-history/"
+_INSURANCE_URL = f"{_BASE}/api/v1/users/provider-professional-liability-insurances/"
 
 
 # ---- Personal Info ----
@@ -110,17 +119,38 @@ async def test_update_personal_info_fetch_merge(client, mock_api):
     assert result.first_name == "Janet"
 
     payload = json.loads(patch_route.calls.last.request.read())
-    # Overlaid change
-    assert payload["first_name"] == "Janet"
-    # Unmodified fields are merged in from the fetched record
-    assert payload["last_name"] == "Doe"
-    assert payload["primary_email_address"] == "jane@example.com"
-    # Fields the GET returned as null are dropped rather than echoed back:
-    # production rejects them with HTTP 400 "This field may not be null."
-    assert "middle_name" not in payload
-    # Response-only fields are stripped from the PATCH payload
-    for read_only in ("id", "updated_at", "management_type", "personal_completion_info"):
-        assert read_only not in payload
+    # Only the caller's change is sent, so a concurrent edit to another field
+    # (or a value v2's stricter schema rejects) is never echoed back.
+    assert payload == {"first_name": "Janet"}
+
+
+@pytest.mark.asyncio
+async def test_update_personal_info_carries_citizenship(client, mock_api):
+    """The endpoint rejects a PATCH that leaves citizenship unset."""
+    mock_api.get(_PERSONAL_INFO_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "prof-1",
+                "first_name": "Jane",
+                "us_citizen": False,
+                "citizenship_country": "Canada",
+                "visa_number": "V0000000",
+                "visa_status": None,
+            },
+        )
+    )
+    patch_route = mock_api.patch(_PERSONAL_INFO_URL).mock(return_value=httpx.Response(200, json={"id": "prof-1"}))
+
+    await client.provider_profile.update_personal_info("prof-1", ProviderPersonalInfoUpdate(first_name="Janet"))
+
+    payload = json.loads(patch_route.calls.last.request.read())
+    assert payload == {
+        "first_name": "Janet",
+        "us_citizen": False,
+        "citizenship_country": "Canada",
+        "visa_number": "V0000000",
+    }
 
 
 @pytest.mark.asyncio
@@ -147,22 +177,22 @@ async def test_update_personal_info_on_empty_profile(client, mock_api):
         )
     )
     patch_route = mock_api.patch(_PERSONAL_INFO_URL).mock(
-        return_value=httpx.Response(200, json={"id": "prof-1", "individual_npi": "1689485294"})
+        return_value=httpx.Response(200, json={"id": "prof-1", "individual_npi": "1234567893"})
     )
 
     result = await client.provider_profile.update_personal_info(
         "prof-1",
         ProviderPersonalInfoUpdate(
-            individual_npi="1689485294",
+            individual_npi="1234567893",
             us_citizen=True,
             citizenship_country="United States",
         ),
     )
-    assert result.individual_npi == "1689485294"
+    assert result.individual_npi == "1234567893"
 
     payload = json.loads(patch_route.calls.last.request.read())
     assert payload == {
-        "individual_npi": "1689485294",
+        "individual_npi": "1234567893",
         "us_citizen": True,
         "citizenship_country": "United States",
     }
@@ -552,3 +582,298 @@ async def test_upload_and_associate_document():
             payload = json.loads(doc_route.calls.last.request.read())
             assert payload["provider"] == "prof-1"
             assert payload["document_url"] == "s3://assured-bots/mock.pdf"
+
+
+# ---- Provider-scoped record families (list / list_all / list_df / create) ----
+#
+# Every family follows the same pattern, so these tests are parametrized.
+# create_kwargs are extra fields on the create model; sent_checks are the
+# JSON values we expect to see in the POST body.
+
+
+@dataclass(frozen=True)
+class Family:
+    key: str
+    url: str
+    suffix: str  # list_<suffix>, list_<suffix>_all, list_<suffix>_df
+    create_name: str
+    create_model: type
+    create_kwargs: dict[str, Any]
+    sent_checks: dict[str, Any]
+    extra_record: dict[str, Any]
+
+    def record(self, rec_id: str) -> dict[str, Any]:
+        return {"id": rec_id, "provider": "prof-1", **self.extra_record}
+
+
+FAMILIES = [
+    Family(
+        "certifications",
+        _CERTS_URL,
+        "certifications",
+        "create_certification",
+        CertificationCreate,
+        {"speciality": "Psychiatry", "initial_date": "2024-01-01"},
+        {"speciality": "Psychiatry", "initial_date": "2024-01-01"},
+        {"speciality": "Psychiatry"},
+    ),
+    Family(
+        "licenses",
+        _LICENSE_URL,
+        "licenses",
+        "create_license",
+        LicenseCreate,
+        {"state": "MD", "number": "LIC-1", "expiration_date": "2027-01-01"},
+        {"state": "MD", "number": "LIC-1", "expiration_date": "2027-01-01"},
+        {"state": "MD", "number": "LIC-1"},
+    ),
+    Family(
+        "dea",
+        _DEA_URL,
+        "dea",
+        "create_dea",
+        DEARecordCreate,
+        {"state": "MD", "number": "AB1234563", "license_unlimited": False},
+        {"state": "MD", "number": "AB1234563", "license_unlimited": False},
+        {"state": "MD", "number": "AB1234563"},
+    ),
+    Family(
+        "cds",
+        _CDS_URL,
+        "cds",
+        "create_cds",
+        CDSRecordCreate,
+        {"state": "MD", "number": "CDS-1"},
+        {"state": "MD", "number": "CDS-1"},
+        {"state": "MD", "number": "CDS-1"},
+    ),
+    Family(
+        "medicaid",
+        _MEDICAID_URL,
+        "medicaid",
+        "create_medicaid",
+        MedicaidRecordCreate,
+        {"state": "MD", "number": "MA-1"},
+        {"state": "MD", "number": "MA-1"},
+        {"state": "MD", "number": "MA-1"},
+    ),
+    Family(
+        "medicare",
+        _MEDICARE_URL,
+        "medicare",
+        "create_medicare",
+        MedicareRecordCreate,
+        {"state": "MD", "number": "MC-1"},
+        {"state": "MD", "number": "MC-1"},
+        {"state": "MD", "number": "MC-1"},
+    ),
+    Family(
+        "employments",
+        _EMPLOYMENT_URL,
+        "employments",
+        "create_employment",
+        EmploymentCreate,
+        {"employer_name": "Test Employer", "currently_employed": True},
+        {"employer_name": "Test Employer", "currently_employed": True},
+        {"employer_name": "Test Employer"},
+    ),
+    Family(
+        "gap_history",
+        _GAP_URL,
+        "gap_history",
+        "create_gap_history",
+        GapHistoryCreate,
+        {"start_date": "2020-01-01", "gap_explanation": "Parental leave"},
+        {"start_date": "2020-01-01", "gap_explanation": "Parental leave"},
+        {"gap_explanation": "Parental leave"},
+    ),
+    Family(
+        "education",
+        _EDUCATION_URL,
+        "education",
+        "create_education",
+        EducationCreate,
+        {"name": "Test University", "degree": "MD"},
+        {"name": "Test University", "degree": "MD"},
+        {"name": "Test University"},
+    ),
+    Family(
+        "training",
+        _TRAINING_URL,
+        "training",
+        "create_training",
+        ProfessionalTrainingCreate,
+        {"training_type": "Residency", "speciality": "Pediatrics"},
+        {"training_type": "Residency", "speciality": "Pediatrics"},
+        {"training_type": "Residency"},
+    ),
+    Family(
+        "insurance",
+        _INSURANCE_URL,
+        "insurance",
+        "create_insurance",
+        ProfessionalLiabilityInsuranceCreate,
+        {"policy_number": "POL-1", "name": "Test Mutual", "per_occurence_limit": 1000000.0},
+        {"policy_number": "POL-1", "name": "Test Mutual", "per_occurence_limit": 1000000.0},
+        {"policy_number": "POL-1"},
+    ),
+]
+
+by_family = pytest.mark.parametrize("fam", FAMILIES, ids=[f.key for f in FAMILIES])
+
+
+@by_family
+@pytest.mark.asyncio
+async def test_family_list_sends_filters_and_parses(client, mock_api, fam):
+    route = mock_api.get(fam.url).mock(
+        return_value=httpx.Response(200, json=paginated_response([fam.record("rec-1"), fam.record("rec-2")]))
+    )
+
+    result = await getattr(client.provider_profile, f"list_{fam.suffix}")(provider="prof-1", limit=2, offset=4)
+
+    assert route.call_count == 1
+    assert route.calls.last.request.method == "GET"
+    assert dict(route.calls.last.request.url.params) == {"provider": "prof-1", "limit": "2", "offset": "4"}
+    assert [r.id for r in result] == ["rec-1", "rec-2"]
+    assert all(r.provider == "prof-1" for r in result)
+
+
+@by_family
+@pytest.mark.asyncio
+async def test_family_list_without_filters_sends_no_query(client, mock_api, fam):
+    route = mock_api.get(fam.url).mock(return_value=httpx.Response(200, json=paginated_response([])))
+
+    assert await getattr(client.provider_profile, f"list_{fam.suffix}")() == []
+    assert dict(route.calls.last.request.url.params) == {}
+
+
+@by_family
+@pytest.mark.asyncio
+async def test_family_list_all_follows_pagination(client, mock_api, fam):
+    route = mock_api.get(fam.url).mock(
+        side_effect=two_pages(fam.url, [fam.record("rec-1"), fam.record("rec-2")], [fam.record("rec-3")])
+    )
+
+    result = await getattr(client.provider_profile, f"list_{fam.suffix}_all")(provider="prof-1")
+
+    assert [r.id for r in result] == ["rec-1", "rec-2", "rec-3"]
+    assert_followed_next(route, 2)
+    assert all(c.request.url.params["provider"] == "prof-1" for c in route.calls)
+
+
+@by_family
+@pytest.mark.asyncio
+async def test_family_list_df(client, mock_api, fam):
+    route = mock_api.get(fam.url).mock(
+        side_effect=two_pages(fam.url, [fam.record("rec-1"), fam.record("rec-2")], [fam.record("rec-3")])
+    )
+
+    df = await getattr(client.provider_profile, f"list_{fam.suffix}_df")(provider="prof-1")
+
+    assert isinstance(df, pd.DataFrame)
+    assert list(df["id"]) == ["rec-1", "rec-2", "rec-3"]
+    assert route.call_count == 2
+    assert route.calls[0].request.url.params["provider"] == "prof-1"
+
+
+@by_family
+@pytest.mark.asyncio
+async def test_family_create_posts_payload(client, mock_api, fam):
+    route = mock_api.post(fam.url).mock(return_value=httpx.Response(201, json={"id": "rec-new"}))
+
+    result = await getattr(client.provider_profile, fam.create_name)(
+        fam.create_model(provider="prof-1", **fam.create_kwargs)
+    )
+
+    assert result == {"id": "rec-new"}
+    assert route.calls.last.request.method == "POST"
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["provider"] == "prof-1"
+    for key, value in fam.sent_checks.items():
+        assert sent[key] == value, key
+
+
+# ---- Documents (JWT-only endpoint) ----
+
+
+@pytest.mark.asyncio
+async def test_list_documents_sends_filters(client, mock_api):
+    client._jwt_cache = "mock-jwt"
+    route = mock_api.get(_DOCUMENTS_URL).mock(return_value=httpx.Response(200, json=paginated_response([])))
+
+    await client.provider_profile.list_documents(provider="prof-1", limit=5, offset=10)
+
+    request = route.calls.last.request
+    assert dict(request.url.params) == {"provider": "prof-1", "limit": "5", "offset": "10"}
+    assert request.headers["Authorization"] == "Bearer mock-jwt"
+
+
+@pytest.mark.asyncio
+async def test_list_documents_all_follows_pagination_with_jwt(client, mock_api):
+    client._jwt_cache = "mock-jwt"
+    docs = [{"id": f"doc-{i}", "provider": "prof-1", "document_name": f"Doc {i}"} for i in (1, 2, 3)]
+    route = mock_api.get(_DOCUMENTS_URL).mock(side_effect=two_pages(_DOCUMENTS_URL, docs[:2], docs[2:]))
+
+    result = await client.provider_profile.list_documents_all(provider="prof-1")
+
+    assert [d.id for d in result] == ["doc-1", "doc-2", "doc-3"]
+    assert_followed_next(route, 2)
+    assert all(c.request.headers["Authorization"] == "Bearer mock-jwt" for c in route.calls)
+
+
+# ---- upload_and_associate_document error paths ----
+
+
+@pytest.mark.asyncio
+async def test_upload_and_associate_document_rejects_unsupported_extension(client, mock_api):
+    # No routes are registered: respx would fail the test on any HTTP call.
+    with pytest.raises(ValueError, match=r"Unsupported file format: '\.docx'"):
+        await client.provider_profile.upload_and_associate_document(
+            provider_id="prof-1",
+            file_content=b"x",
+            filename="notes.docx",
+            document_name="Notes",
+            document_type="OTHER",
+        )
+
+
+@pytest.mark.asyncio
+async def test_upload_and_associate_document_extension_check_is_case_insensitive(client, mock_api):
+    client._jwt_cache = "mock-jwt"
+    mock_api.post(f"{_BASE}/api/v1/files/handle/").mock(
+        return_value=httpx.Response(201, json={"id": "file-1", "file_url": "s3://bucket/a.pdf"})
+    )
+    doc_route = mock_api.post(_DOCUMENTS_URL).mock(
+        return_value=httpx.Response(201, json={"id": "doc-1", "document_url": "s3://bucket/a.pdf"})
+    )
+
+    doc = await client.provider_profile.upload_and_associate_document(
+        provider_id="prof-1",
+        file_content=b"x",
+        filename="SCAN.PDF",
+        document_name="Scan",
+        document_type="OTHER",
+    )
+
+    assert doc.id == "doc-1"
+    assert json.loads(doc_route.calls.last.request.content)["document_name"] == "Scan"
+
+
+@pytest.mark.asyncio
+async def test_upload_and_associate_document_missing_file_url_raises(client, mock_api):
+    client._jwt_cache = "mock-jwt"
+    mock_api.post(f"{_BASE}/api/v1/files/handle/").mock(return_value=httpx.Response(201, json={"id": "file-1"}))
+    doc_route = mock_api.post(_DOCUMENTS_URL).mock(return_value=httpx.Response(201, json={"id": "doc-1"}))
+
+    with pytest.raises(AssuredAPIError) as excinfo:
+        await client.provider_profile.upload_and_associate_document(
+            provider_id="prof-1",
+            file_content=b"x",
+            filename="a.png",
+            document_name="Scan",
+            document_type="OTHER",
+        )
+
+    assert excinfo.value.status_code == 500
+    assert "file_url" in str(excinfo.value)
+    assert not doc_route.called
